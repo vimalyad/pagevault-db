@@ -130,8 +130,8 @@ public final class VersionDbCli {
         try (VersionDb db = VersionDb.open(dir);
              BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
             VersionDbCli cli = new VersionDbCli(db);
-            System.out.println("VersionDB ready. End statements with ';'. Type 'exit' to quit.");
-            System.out.print("versiondb> ");
+            System.out.println("PageVaultDB ready. End statements with ';'. Type 'exit' to quit.");
+            System.out.print("pagevault> ");
             String line;
             while ((line = in.readLine()) != null) {
                 String t = line.strip();
@@ -142,7 +142,7 @@ public final class VersionDbCli {
                 if (!out.isEmpty()) {
                     System.out.println(out);
                 }
-                System.out.print("versiondb> ");
+                System.out.print("pagevault> ");
             }
             System.out.println();
         }

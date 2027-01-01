@@ -13,6 +13,8 @@ import com.versiondb.storage.TupleCodec;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.NavigableMap;
+import java.util.TreeMap;
 import java.util.List;
 
 /**
@@ -28,8 +30,7 @@ import java.util.List;
  *
  * <p><b>Root page id.</b> The root can move when the tree grows (root split) or
  * shrinks (root merge), so {@link #getRootPageId()} must be re-read and the
- * catalog updated after structural changes (the execution engine does this in
- * Phase 15).
+ * catalog updated after structural changes. SQL freezes the tree after construction.
  *
  * <p><b>Keys.</b> Keys are non-null {@link Value}s of the index's
  * {@link ColumnType}. VARCHAR keys are capped at {@link #MAX_VARCHAR_KEY_BYTES}
@@ -48,6 +49,30 @@ public final class BPlusTree {
     /** Split threshold is {@code 2*order}; a non-root node keeps at least {@code order} keys. */
     private final int order;
     private int rootPageId;
+
+    // SQL keeps a stable, durable root after CREATE INDEX. New RIDs live in
+    // an ordered overlay rebuilt on open. A RID is append-only, so old keys
+    // remain available to earlier snapshots until MVCC filters them out.
+    private final NavigableMap<Value, List<RID>> delta = new TreeMap<>(this::compare);
+
+    public synchronized void trackVersion(Value key, RID rid) {
+        if (key != null && !key.isNull()) {
+            delta.computeIfAbsent(key, ignored -> new ArrayList<>()).add(rid);
+        }
+    }
+
+    /** Unordered SQL candidates. The caller checks visibility and the full predicate. */
+    public List<RID> candidates(Value low, Value high) {
+        if (low != null && high != null && compare(low, high) > 0) return List.of();
+        List<RID> result = rangeScan(low, high);
+        synchronized (this) {
+            NavigableMap<Value, List<RID>> keys = delta;
+            if (low != null) keys = keys.tailMap(low, true);
+            if (high != null) keys = keys.headMap(high, true);
+            keys.values().forEach(result::addAll);
+        }
+        return result;
+    }
 
     private BPlusTree(BufferPool bufferPool, ColumnType keyType, int rootPageId, int order) {
         this.bufferPool = bufferPool;

@@ -37,6 +37,20 @@ class BPlusTreeTest {
         }
     }
 
+    @Test
+    void sqlCandidatesCombineBaseAndDeltaWithinBounds() {
+        var tree = BPlusTree.create(newPool(8), ColumnType.INT);
+        RID base = new RID(1, 1);
+        RID extra = new RID(2, 1);
+        tree.insert(Value.ofInt(2), base);
+        tree.trackVersion(Value.ofInt(3), extra);
+        tree.trackVersion(Value.nullValue(ColumnType.INT), new RID(2, 2));
+        assertEquals(List.of(base, extra), tree.candidates(Value.ofInt(2), Value.ofInt(3)));
+        assertEquals(List.of(base), tree.candidates(null, Value.ofInt(2)));
+        assertEquals(List.of(extra), tree.candidates(Value.ofInt(3), null));
+        assertTrue(tree.candidates(Value.ofInt(3), Value.ofInt(2)).isEmpty());
+    }
+
     // ---- 13.1: node serialization round-trip ---------------------------------
 
     @Test

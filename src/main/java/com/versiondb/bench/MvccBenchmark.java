@@ -20,13 +20,13 @@ import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
- * Benchmark harness for the MVCC extension track (Track&nbsp;B). It quantifies
+ * Benchmark harness for the MVCC subsystem. It quantifies
  * the three claims the track asks us to demonstrate:
  *
  * <ol>
  *   <li><b>Higher read throughput</b> and <b>reduced blocking under
  *       contention</b> — scenario&nbsp;1 runs concurrent readers alongside
- *       writers and compares VersionDB's native MVCC against the <em>same</em>
+ *       writers and compares PageVaultDB's native MVCC against the <em>same</em>
  *       engine with a coarse table-level reader/writer lock layered on top to
  *       emulate lock-based concurrency control (the worst case of strict 2PL
  *       with a single table lock). MVCC readers never take a lock, so they do
@@ -93,7 +93,7 @@ public final class MvccBenchmark {
     }
 
     private void printHeader() {
-        System.out.println("# VersionDB — MVCC Benchmark Results");
+        System.out.println("# PageVaultDB — MVCC Benchmark Results");
         System.out.println();
         System.out.printf("Runtime: %s, Java %s, %d CPUs%n",
                 System.getProperty("os.name"),

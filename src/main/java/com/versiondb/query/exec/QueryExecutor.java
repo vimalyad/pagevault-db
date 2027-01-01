@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Top-level execution entry point ({@code part2.md} §6.14): parses a SQL string
@@ -42,6 +43,9 @@ import java.util.Map;
  */
 public final class QueryExecutor {
 
+    // Keep the CREATE INDEX scan and registration atomic with respect to
+    // statements. An insert cannot fall between the base scan and delta tracking.
+    private final ReentrantReadWriteLock schemaLock = new ReentrantReadWriteLock();
     private final Catalog catalog;
     private final BufferPool bufferPool;
     private final MVCCManager mvcc;
@@ -60,6 +64,17 @@ public final class QueryExecutor {
     /** Parse and execute {@code sql} within {@code txn}. */
     public ResultSet execute(String sql, Transaction txn) {
         Statement stmt = Parser.parse(sql);
+        boolean ddl = stmt instanceof CreateTableStatement || stmt instanceof CreateIndexStatement;
+        var lock = ddl ? schemaLock.writeLock() : schemaLock.readLock();
+        lock.lock();
+        try {
+            return execute(stmt, txn);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private ResultSet execute(Statement stmt, Transaction txn) {
         if (stmt instanceof InsertStatement i) {
             return executeInsert(i, txn);
         }
@@ -172,7 +187,8 @@ public final class QueryExecutor {
                 }
             }
             byte[] bytes = TupleCodec.encode(List.of(values), schema.columnTypes);
-            mvcc.insert(txn, heap, bytes);
+            RID rid = mvcc.insert(txn, heap, bytes);
+            trackVersion(schema, rid, bytes);
             count++;
         }
         return ResultSet.affected(count);
@@ -221,9 +237,20 @@ public final class QueryExecutor {
             newRows.add(TupleCodec.encode(List.of(values), schema.columnTypes));
         }
         for (int i = 0; i < rids.size(); i++) {
-            mvcc.update(txn, heap, rids.get(i), newRows.get(i));
+            RID rid = mvcc.update(txn, heap, rids.get(i), newRows.get(i));
+            trackVersion(schema, rid, newRows.get(i));
         }
         return ResultSet.affected(rids.size());
+    }
+
+    private void trackVersion(TableSchema schema, RID rid, byte[] bytes) {
+        var metadata = catalog.getIndexes(schema.tableId);
+        if (metadata.isEmpty()) return;
+        List<Value> values = TupleCodec.decode(bytes, schema.columnTypes);
+        for (var index : metadata) {
+            Value key = values.get(schema.indexOf(index.columnName()));
+            indexes.get(index.rootPageId()).trackVersion(key, rid);
+        }
     }
 
     private ResultSet executeCreateTable(CreateTableStatement create) {
@@ -239,6 +266,8 @@ public final class QueryExecutor {
             throw new StorageException("unknown column " + create.column() + " for index");
         }
         BPlusTree tree = BPlusTree.build(bufferPool, heap(create.table()), schema.columnTypes, colIdx);
+        // Persist the tree before publishing a reference to its root.
+        bufferPool.flushAll();
         indexes.put(tree.getRootPageId(), tree);
         catalog.registerIndex(schema.tableId, create.column(), tree.getRootPageId());
         return ResultSet.affected(0);

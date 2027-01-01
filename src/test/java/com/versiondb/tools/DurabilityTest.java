@@ -15,11 +15,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * uncommitted data is gone — exercising ARIES recovery plus the WAL-replay
  * version-store reseed through the full stack.
  *
- * <p>Each test flushes once after DDL: the catalog and heap page-chain pointers
- * are not WAL-logged, so the table's structure must reach disk before the crash.
- * The row data itself is left only in the buffer pool and the WAL, so recovery's
- * redo (for committed transactions) and undo (for losers) are what reconstruct
- * the post-crash state.
+ * <p>Tests may flush DDL to isolate row replay. IndexedRecoveryTest also
+ * covers abrupt process exit without any caller-initiated flush.
  */
 class DurabilityTest {
 

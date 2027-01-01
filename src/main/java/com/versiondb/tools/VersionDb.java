@@ -28,6 +28,8 @@ import com.versiondb.wal.WALManager;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HashSet;
+import com.versiondb.storage.TupleCodec;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -122,12 +124,12 @@ public final class VersionDb implements AutoCloseable {
 
             this.versionStore = new VersionStore();
             this.mvcc = new MVCCManager(versionStore, commitLog, walManager, bufferPool);
-            this.txnManager = new TransactionManager(nextXidAfter(result), walManager, commitLog);
+            long nextXid = reseedVersionStore();
+            this.txnManager = new TransactionManager(nextXid, walManager, commitLog);
             this.txnManager.setUndoCallback(mvcc.undoCallback());
 
             this.catalog = new Catalog(bufferPool, diskManager);
             rebuildRegistries();
-            reseedVersionStore();
 
             this.executor = new QueryExecutor(catalog, bufferPool, mvcc, heapFiles, indexes);
             this.vacuum = new Vacuum(versionStore, commitLog, txnManager);
@@ -258,25 +260,25 @@ public final class VersionDb implements AutoCloseable {
     // Startup helpers
     // -------------------------------------------------------------------------
 
-    /** First XID to assign: one past the highest XID seen during recovery. */
-    private static long nextXidAfter(RecoveryManager.RecoveryResult result) {
-        long max = 0L;
-        for (long xid : result.committed()) {
-            max = Math.max(max, xid);
-        }
-        for (long xid : result.undone()) {
-            max = Math.max(max, xid);
-        }
-        return Math.max(Constants.FIRST_NORMAL_XID, max + 1);
-    }
-
     /** Rebuild the (non-persisted) heap-file and index registries from the catalog. */
     private void rebuildRegistries() {
         for (TableMeta table : catalog.allTables()) {
-            heapFiles.put(table.tableName(), new HeapFile(bufferPool, table.firstPageId()));
+            HeapFile heap = new HeapFile(bufferPool, table.firstPageId());
+            heapFiles.put(table.tableName(), heap);
             for (IndexMeta index : catalog.getIndexes(table.tableId())) {
                 BPlusTree tree = BPlusTree.open(bufferPool,
                         keyTypeOf(table.tableId(), index.columnName()), index.rootPageId());
+                // Base entries already cover rows present at CREATE INDEX.
+                // Only committed survivors outside that tree need an overlay.
+                var base = new HashSet<>(tree.rangeScan(null, null));
+                var columns = catalog.getColumns(table.tableId());
+                var types = columns.stream().map(ColumnMeta::columnType).toList();
+                int key = columns.stream().map(ColumnMeta::columnName).toList().indexOf(index.columnName());
+                heap.scan().forEachRemaining(entry -> {
+                    if (!base.contains(entry.rid()) && versionStore.getHeadVersionId(entry.rid()) != -1) {
+                        tree.trackVersion(TupleCodec.decode(entry.data(), types).get(key), entry.rid());
+                    }
+                });
                 indexes.put(index.rootPageId(), tree);
             }
         }
@@ -304,11 +306,15 @@ public final class VersionDb implements AutoCloseable {
      * CLRs belong to aborted (loser) transactions, which never commit, so their
      * effects are excluded by the commit-status filter.
      */
-    private void reseedVersionStore() {
+    private long reseedVersionStore() {
+        // Never reuse an aborted XID: committing its replacement would also
+        // make the original transaction's WAL records visible at next open.
+        long nextXid = Constants.FIRST_NORMAL_XID;
         Map<RID, byte[]> live = new LinkedHashMap<>();
         Iterator<LogRecord> log = walManager.readLog(0L);
         while (log.hasNext()) {
             LogRecord rec = log.next();
+            nextXid = Math.max(nextXid, rec.txnId + 1);
             if (!commitLog.isCommitted(rec.txnId)) {
                 continue;
             }
@@ -324,5 +330,6 @@ public final class VersionDb implements AutoCloseable {
             long versionId = versionStore.allocate(base);
             versionStore.setHead(entry.getKey(), versionId);
         }
+        return nextXid;
     }
 }

@@ -1,4 +1,4 @@
-# VersionDB — Benchmark Report (Extension Track B: MVCC)
+# PageVaultDB — Benchmark Report (MVCC)
 
 This report quantifies the three properties the MVCC track asks us to
 demonstrate: **higher read throughput**, **reduced blocking under contention**,
@@ -23,7 +23,7 @@ fresh, throwaway database directory.
 |---|---|
 | Machine | Windows 11, 16 logical CPUs |
 | JVM | Java 25 (HotSpot), default GC |
-| Engine | VersionDB, 256-frame buffer pool, background vacuum disabled for determinism |
+| Engine | PageVaultDB, 256-frame buffer pool, background vacuum disabled for determinism |
 | Table | `bench(id INT, v INT)`, 1 000 rows, no secondary index (reads are sequential scans) |
 | Measured window | 3 s per mode, after a JIT/buffer-pool warm-up run |
 | Reader op | `SELECT v FROM bench WHERE id = <random key>` |
@@ -99,7 +99,7 @@ samples after warm-up:
   to the snapshot. A 1024-deep chain costs ~75 µs — about 70 ns per version
   hop on top of the fixed ~3 µs base.
 - This is the standard MVCC space/time trade-off and the motivation for
-  **vacuum**: VersionDB's background `Vacuum` reclaims versions no live snapshot
+  **vacuum**: PageVaultDB's background `Vacuum` reclaims versions no live snapshot
   can see, keeping chains short in steady state. This benchmark disables vacuum
   on purpose so the worst-case traversal cost is visible; with vacuum enabled,
   chains for hot rows stay short and latency stays near the floor.

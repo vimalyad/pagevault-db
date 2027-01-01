@@ -149,6 +149,13 @@ public final class RecoveryManager {
         if (dpt.isEmpty()) {
             return;
         }
+        // An explicit abort reverses an MVCC delete in memory. Its WAL has
+        // no compensating insert, so replaying that delete would hide a live
+        // tuple from the heap scan. Still replay inserts to preserve slot IDs.
+        Set<Long> aborted = new HashSet<>();
+        for (LogRecord r : log) {
+            if (r.logType == LogType.ABORT) aborted.add(r.txnId);
+        }
         long redoStart = Collections.min(dpt.values());
         for (LogRecord r : log) {
             if (r.lsn < redoStart || !touchesPage(r)) {
@@ -162,7 +169,9 @@ public final class RecoveryManager {
             boolean applied = false;
             try {
                 if (page.getLsn() < r.lsn) {
-                    applyRedo(page, r);
+                    if (r.logType != LogType.DELETE || !aborted.contains(r.txnId)) {
+                        applyRedo(page, r);
+                    }
                     page.setLsn(r.lsn);
                     applied = true;
                 }

@@ -250,6 +250,9 @@ public final class HeapFile {
             bufferPool.unpin(lastPageId, true);
         }
 
+        // allocatePage already forced the empty successor. Persist the link
+        // before returning a RID on it, even when no clean shutdown follows.
+        bufferPool.flushPage(lastPageId);
         pageIds.add(newPid);
         freeSpaceMap.put(newPid, free);
         lastPageId = newPid;

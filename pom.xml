@@ -9,7 +9,7 @@
     <version>0.1.0-SNAPSHOT</version>
     <packaging>jar</packaging>
 
-    <name>VersionDB</name>
+    <name>PageVaultDB</name>
     <description>A single-node relational database engine with PostgreSQL-style MVCC.</description>
 
     <properties>

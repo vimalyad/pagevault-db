@@ -1,18 +1,37 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="VersionDB logo" width="128" height="128">
+  <img src="docs/logo.svg" alt="PageVaultDB logo" width="128" height="128">
 </p>
 
-# VersionDB
+# PageVaultDB
 
-A single-node relational database engine built from scratch in **Java 17**. VersionDB
+A single-node relational database engine built from scratch in **Java 17**. PageVaultDB
 implements the core of a real database — a disk-backed storage engine, write-ahead
 logging with ARIES crash recovery, PostgreSQL-style multi-version concurrency
 control (MVCC), a SQL parser, a B+Tree index, a cost-based optimizer, and a
 Volcano-model execution engine — and exposes it through both an embeddable API and
 an interactive SQL shell.
 
-> **Advanced DBMS Capstone — MiniDB.** Extension track: **Track B — Concurrency
-> (MVCC)**.
+## Try an indexed update
+
+With JDK 17+ and Maven 3.8+, run these commands from the repository root. Use a fresh directory so the example can be repeated.
+
+```sh
+mvn -q compile
+db=$(mktemp -d)
+java -cp target/classes com.versiondb.tools.VersionDbCli "$db" <<'SQL'
+CREATE TABLE tickets (id INT, priority INT);
+INSERT INTO tickets VALUES (1, 10);
+CREATE INDEX by_priority ON tickets (priority);
+UPDATE tickets SET priority = 20 WHERE id = 1;
+INSERT INTO tickets VALUES (2, 20);
+SELECT * FROM tickets WHERE priority = 20 ORDER BY id;
+exit
+SQL
+```
+
+Both tickets should appear. Repeat the SELECT in a fresh shell using the same directory to check persistence. The optimizer may scan a tiny table directly. [IndexedRecoveryTest](src/test/java/com/versiondb/tools/IndexedRecoveryTest.java) explicitly exercises both plans and compares their results.
+
+The public Java package, Maven coordinates, and database filenames retain the original `versiondb` spelling for compatibility.
 
 ## 1. Project Overview
 
@@ -27,14 +46,14 @@ processing, transactions, concurrency control, and recovery.
 - Demonstrable database internals — page allocation, buffer-pool eviction, index
   utilisation, cost-based plan choice, snapshot isolation, and ARIES recovery.
 
-**Chosen extension track — Track B (Concurrency / MVCC).** We replace lock-based
+**Concurrency.** We replace lock-based
 two-phase locking with **Multi-Version Concurrency Control** under **Snapshot
 Isolation**: readers never block writers, each transaction reads a consistent
 point-in-time snapshot, and conflicting writers are resolved first-writer-wins.
 
 ## 2. System Architecture
 
-VersionDB is organised in layers, each behind a clear interface:
+PageVaultDB is organised in layers, each behind a clear interface:
 
 | Package | Responsibility |
 |---|---|
@@ -44,7 +63,7 @@ VersionDB is organised in layers, each behind a clear interface:
 | `com.versiondb.txn` | `TransactionManager`, `SnapshotManager`, `MVCCManager`, `VersionStore`, `CommitLog`, `Vacuum`. |
 | `com.versiondb.query` | SQL `Lexer`/`Parser`, the `ast` nodes, `BPlusTree`, the `Optimizer`, and the `exec` (Volcano) operators + `QueryExecutor`. |
 | `com.versiondb.tools` | `VersionDb` (the assembled engine) and `VersionDbCli` (the REPL). |
-| `com.versiondb.bench` | `MvccBenchmark` (the Track-B benchmark harness). |
+| `com.versiondb.bench` | `MvccBenchmark` (concurrency benchmarks). |
 
 **Architecture diagram (top-to-bottom data flow):**
 
@@ -116,7 +135,7 @@ The `Catalog` (system catalog) persists table/column/index metadata on its own p
 
 **B+Tree design.** `query/BPlusTree` is a disk-resident B+Tree; each node is one
 buffer-pool page (`BTreeNode`). It supports point search, range scan, insert, and
-delete, and backs the primary-key index.
+delete, and backs secondary indexes.
 
 **Node structure.**
 ```
@@ -132,6 +151,19 @@ to choose the child pointer; descend until a leaf; binary-search the leaf for th
 A point lookup returns the matching `RID`; a range scan walks the `nextLeaf` chain
 from the first qualifying leaf. The executor uses the index through `IndexScanOperator`
 when the optimizer selects an index scan.
+
+```mermaid
+flowchart LR
+  H[Heap at index creation] --> B[Persistent B+ tree]
+  D[Later inserts and updates] --> O[Ordered in-memory delta]
+  B --> R[Candidate row IDs]
+  O --> R
+  R --> V[MVCC visibility]
+  V --> P[SQL predicate]
+  P --> Q[Result rows]
+```
+
+The persisted tree keeps a stable root. An update adds a fresh row ID and leaves earlier candidates available to older snapshots. Deletes and aborted inserts are filtered by visibility checks. On reopen, the engine rebuilds the delta from surviving heap rows absent from the base index. An explicit `ORDER BY` determines output order.
 
 ## 5. Query Execution
 
@@ -172,13 +204,7 @@ estimated cost.
 
 ## 7. Transactions & Concurrency
 
-**Concurrency-control strategy — MVCC (Track B).** We do **not** use two-phase
-locking. Instead, `MVCCManager` + `VersionStore` keep a version chain per tuple, and
-`SnapshotManager` captures a snapshot `(xmin, xmax, in-progress set)` at transaction
-start. `TransactionManager` assigns XIDs and captures each snapshot atomically under a
-single lock so it reflects exactly which transactions were live at that instant. The
-only physical locks are short **per-RID striped locks** (1024 stripes) held by writers
-for the duration of a single version stamp — readers take **no** locks.
+**Concurrency control.** Each transaction sees a snapshot of committed versions. Writers use striped locks to protect individual version changes. Queries share a schema lock, and DDL takes it exclusively so writes cannot slip between the index build and publication.
 
 **Isolation guarantees.** **Snapshot Isolation.** A version is visible to a
 transaction iff its creator (`xmin`) committed before the snapshot and its deleter
@@ -220,16 +246,16 @@ link), `txnId`, and a `LogType`:
 
 After recovery, `CommitLog.reconcile` aligns transaction statuses with the recovered
 outcome, and the in-memory `VersionStore` is reseeded from the committed WAL history.
-Committed transactions survive a crash; uncommitted ones are fully rolled back.
+The recovery tests cover committed row changes, rolled-back updates, transaction ID allocation after abort, and abrupt process exit after a multi-page batch.
 
-## 9. Extension Track — Track B (MVCC)
+## 9. MVCC design
 
 **Motivation.** Under lock-based 2PL, readers and writers contend for the same locks,
 so a long write (or many writers) blocks readers and tanks read throughput. MVCC lets
 readers proceed against a consistent snapshot without locking, which is the right
 trade-off for the common read-mostly OLTP workload.
 
-**Design.** Option-B *separate version store*: the heap holds current bytes; every
+**Design.** A *separate version store*: the heap holds current bytes; every
 version lives in `VersionStore`, linked newest-to-oldest by `prevVersionId`. Each
 version carries `xmin`/`xmax`. Reads walk the chain and return the first version
 visible to the snapshot (`getVisibleVersion`). Writes stamp `xmax` (delete) / append a
@@ -238,11 +264,22 @@ Aborts use an in-memory undo log (`xmin←0` to invalidate an inserted version,
 `xmax←0` to restore a deleted one). A background `Vacuum` thread reclaims versions no
 live snapshot can see, keeping chains short.
 
-**Results.** MVCC sustained **~6–14× the read throughput** of an equivalent
+**Historical results.** In the original benchmark, MVCC sustained **~6–14× the read throughput** of an equivalent
 lock-based (table R/W lock) baseline under concurrent writers, with readers never
 blocking. Full methodology and numbers are in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 
 ## 10. Benchmarks
+
+### Restart time
+
+```sh
+mvn -q compile
+java -cp target/classes benchmarks/Restart.java 1000 5
+```
+
+The arguments select row count and repetitions. The harness creates an indexed table, commits one batch and drops the buffer pool without flushing. It times each open and verifies the row count outside the timed interval. Compare the first recovery with the subsequent clean reopens separately. The JVM and OS caches stay warm and each verification query slightly increases the WAL size.
+
+### Historical MVCC measurements
 
 See [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) for the full report. Summary:
 
@@ -268,16 +305,14 @@ java -cp target/classes com.versiondb.bench.MvccBenchmark
 
 - **Isolation level.** Snapshot Isolation only — **Serializable SI / write-skew
   prevention is out of scope** (no SSI conflict detection).
-- **Durability of schema/page links.** The catalog and heap page-chain links are
-  flushed at `close()` rather than individually WAL-logged, so a **clean shutdown** is
-  needed to durably persist schema changes and large multi-page tables.
+- **Metadata durability.** The engine forces column records before publishing a table, tree pages before publishing an index, and heap links before assigning a row on a new page. This adds synchronous writes. DDL remains nontransactional. A crash during DDL can leave unreachable pages. Torn page repair is outside this implementation.
+- **Index memory.** Each delta retains post-build entries, including obsolete candidates, until restart. Reopening scans each indexed heap and its base tree. An online compaction mechanism remains future work.
 - **Version store is in-memory.** It is rebuilt from the committed WAL history at
   startup; very long histories make reseed proportionally slower.
 - **Aggregation** is limited to `COUNT(*)` (no `GROUP BY`, `SUM`, `AVG`).
 - **Scale.** Single node; no networking, no replication, no parallel query execution.
 - **Future work.** SSI for full serializability; WAL-logged catalog; persistent
-  version store / checkpointed reseed; richer aggregation and `GROUP BY`; secondary
-  index maintenance under updates.
+  version store / checkpointed reseed; richer aggregation and `GROUP BY`; index compaction.
 
 ## 12. How to Run
 
@@ -288,7 +323,7 @@ java -cp target/classes com.versiondb.bench.MvccBenchmark
 **Build & test.**
 ```bash
 mvn compile      # build
-mvn test         # run the full JUnit 5 suite (424 tests)
+mvn test         # run the full JUnit 5 suite
 ```
 
 **Interactive SQL shell (REPL).**
@@ -299,22 +334,22 @@ java -cp target/classes com.versiondb.tools.VersionDbCli mydata
 `mydata` is the directory the database files live in; it is created on first run and
 reopened (with crash recovery) on subsequent runs. Example session:
 ```
-VersionDB ready. End statements with ';'. Type 'exit' to quit.
-versiondb> CREATE TABLE users (id INT, name VARCHAR);
+PageVaultDB ready. End statements with ';'. Type 'exit' to quit.
+pagevault> CREATE TABLE users (id INT, name VARCHAR);
 OK, 0 row(s) affected
-versiondb> INSERT INTO users VALUES (1, 'Alice'), (2, 'Bob');
+pagevault> INSERT INTO users VALUES (1, 'Alice'), (2, 'Bob');
 OK, 2 row(s) affected
-versiondb> SELECT id, name FROM users WHERE id = 1;
+pagevault> SELECT id, name FROM users WHERE id = 1;
 id | name
 1 | Alice
 (1 row(s))
-versiondb> BEGIN;
+pagevault> BEGIN;
 BEGIN
-versiondb> UPDATE users SET name = 'Carol' WHERE id = 2;
+pagevault> UPDATE users SET name = 'Carol' WHERE id = 2;
 OK, 1 row(s) affected
-versiondb> COMMIT;
+pagevault> COMMIT;
 COMMIT
-versiondb> exit
+pagevault> exit
 ```
 Each statement runs in **autocommit** mode unless wrapped in an explicit
 `BEGIN` … `COMMIT`/`ABORT` (alias `ROLLBACK`) block.

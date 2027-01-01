@@ -46,7 +46,7 @@ public final class IndexScanOperator implements Operator {
         if (tree == null) {
             throw new StorageException("no index registered for root page " + rootPageId);
         }
-        List<RID> matches = tree.rangeScan(low, high);
+        List<RID> matches = tree.candidates(low, high);
         rids = matches.iterator();
     }
 

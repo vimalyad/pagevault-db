@@ -124,6 +124,9 @@ public final class Catalog {
         }
         for (Iterator<HeapFile.Entry> it = columnsHeap.scan(); it.hasNext(); ) {
             ColumnMeta column = decodeColumnMeta(it.next().data());
+            // A crash before table publication can leave orphan column rows.
+            nextTableId = Math.max(nextTableId, column.tableId() + 1);
+            if (!tablesById.containsKey(column.tableId())) continue;
             columnsByTableId.computeIfAbsent(column.tableId(), k -> new ArrayList<>()).add(column);
         }
         for (List<ColumnMeta> columns : columnsByTableId.values()) {
@@ -158,16 +161,19 @@ public final class Catalog {
         int tableId = nextTableId++;
         HeapFile heap = HeapFile.create(bufferPool);
         TableMeta table = new TableMeta(tableId, name, heap.getFirstPageId(), 0L, heap.getPageCount());
-        tablesHeap.insertTuple(encodeTableMeta(table));
-        cacheTable(table);
 
         List<ColumnMeta> columnMetas = new ArrayList<>(columns.size());
         for (int i = 0; i < columns.size(); i++) {
             ColumnDef def = columns.get(i);
             ColumnMeta column = new ColumnMeta(tableId, def.name(), def.type(), i, def.nullable());
-            columnsHeap.insertTuple(encodeColumnMeta(column));
+            var rid = columnsHeap.insertTuple(encodeColumnMeta(column));
+            bufferPool.flushPage(rid.pageId());
             columnMetas.add(column);
         }
+        // Publish only after the columns and first heap page are durable.
+        var rid = tablesHeap.insertTuple(encodeTableMeta(table));
+        bufferPool.flushPage(rid.pageId());
+        cacheTable(table);
         columnsByTableId.put(tableId, columnMetas);
         return table;
     }
@@ -208,7 +214,8 @@ public final class Catalog {
      */
     public synchronized IndexMeta registerIndex(int tableId, String columnName, int rootPageId) {
         IndexMeta index = new IndexMeta(nextIndexId++, tableId, columnName, rootPageId);
-        indexesHeap.insertTuple(encodeIndexMeta(index));
+        var rid = indexesHeap.insertTuple(encodeIndexMeta(index));
+        bufferPool.flushPage(rid.pageId());
         indexesByTableId.computeIfAbsent(tableId, k -> new ArrayList<>()).add(index);
         return index;
     }

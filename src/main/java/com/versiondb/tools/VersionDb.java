@@ -8,6 +8,7 @@ import com.versiondb.shared.Constants;
 import com.versiondb.shared.IndexMeta;
 import com.versiondb.shared.StorageException;
 import com.versiondb.shared.TableMeta;
+import com.versiondb.shared.TableStats;
 import com.versiondb.storage.BufferPool;
 import com.versiondb.storage.Catalog;
 import com.versiondb.storage.DiskManager;
@@ -173,6 +174,22 @@ public final class VersionDb implements AutoCloseable {
             txnManager.abortTransaction(txn);
             throw e;
         }
+    }
+
+    /** Refresh in-memory equality statistics after bulk loading and indexing.
+     * Repeat after reopening or substantial writes. This does not modify user data. */
+    public TableStats analyze(String table) {
+        var txn = begin();
+        TableStats stats;
+        try {
+            stats = executor.analyze(table, txn);
+            commit(txn);
+        } catch (RuntimeException e) {
+            abort(txn);
+            throw e;
+        }
+        catalog.updateStats(catalog.getTable(table).tableId(), stats);
+        return stats;
     }
 
     /** Execute one statement within an explicit, caller-managed transaction. */

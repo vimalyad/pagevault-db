@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="VersionDB logo" width="128" height="128">
+  <img src="docs/logo.svg" alt="PageVaultDB logo" width="128" height="128">
 </p>
 
-# VersionDB
+# PageVaultDB
 
-A single-node relational database engine built from scratch in **Java 17**. VersionDB
+A single-node relational database engine built from scratch in **Java 17**. PageVaultDB
 implements the core of a real database — a disk-backed storage engine, write-ahead
 logging with ARIES crash recovery, PostgreSQL-style multi-version concurrency
 control (MVCC), a SQL parser, a B+Tree index, a cost-based optimizer, and a
@@ -34,7 +34,7 @@ point-in-time snapshot, and conflicting writers are resolved first-writer-wins.
 
 ## 2. System Architecture
 
-VersionDB is organised in layers, each behind a clear interface:
+PageVaultDB is organised in layers, each behind a clear interface:
 
 | Package | Responsibility |
 |---|---|

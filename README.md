@@ -409,3 +409,7 @@ DELETE FROM t WHERE id = 2;
 ## License
 
 Academic project.
+
+### Measuring indexed reads
+
+See the [point lookup benchmark](benchmarks/POINT.md) for the explicit statistics refresh, query plans, correctness checks and timing data.

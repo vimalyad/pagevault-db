@@ -14,6 +14,8 @@ import com.versiondb.query.ast.InsertStatement;
 import com.versiondb.query.ast.SelectStatement;
 import com.versiondb.query.ast.Statement;
 import com.versiondb.query.ast.UpdateStatement;
+import com.versiondb.shared.ColumnStats;
+import com.versiondb.shared.TableStats;
 import com.versiondb.shared.ColumnType;
 import com.versiondb.shared.RID;
 import com.versiondb.shared.StorageException;
@@ -27,6 +29,8 @@ import com.versiondb.txn.MVCCManager;
 import com.versiondb.txn.Transaction;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -257,6 +261,45 @@ public final class QueryExecutor {
         TableMeta meta = catalog.createTable(create.table(), create.columns());
         heapFiles.put(create.table(), new HeapFile(bufferPool, meta.firstPageId()));
         return ResultSet.affected(0);
+    }
+
+    /** Scan a snapshot once. Memory is proportional to distinct indexed values. */
+    public TableStats analyze(String table, Transaction txn) {
+        var lock = schemaLock.readLock();
+        lock.lock();
+        try {
+            var schema = TableSchema.load(catalog, table);
+            var heap = heap(table);
+            var distinct = new HashMap<Integer, HashSet<Value>>();
+            var nulls = new HashMap<Integer, Long>();
+            for (var index : catalog.getIndexes(schema.tableId)) {
+                distinct.put(schema.indexOf(index.columnName()), new HashSet<>());
+            }
+            long rows = 0;
+            var scan = heap.scan();
+            while (scan.hasNext()) {
+                var visible = mvcc.getVisibleVersion(scan.next().rid(), txn.xid, txn.getSnapshot());
+                if (visible == null) continue;
+                rows++;
+                var tuple = TupleCodec.decode(visible, schema.columnTypes);
+                for (var entry : distinct.entrySet()) {
+                    var value = tuple.get(entry.getKey());
+                    if (value.isNull()) nulls.merge(entry.getKey(), 1L, Long::sum);
+                    else entry.getValue().add(value);
+                }
+            }
+            var columns = new HashMap<String, ColumnStats>();
+            for (var col : catalog.getColumns(schema.tableId)) {
+                var values = distinct.get(col.columnIndex());
+                if (values != null) {
+                    columns.put(col.columnName(), new ColumnStats(values.size(), null, null,
+                            nulls.getOrDefault(col.columnIndex(), 0L)));
+                }
+            }
+            return new TableStats(rows, heap.getPageCount(), columns);
+        } finally {
+            lock.unlock();
+        }
     }
 
     private ResultSet executeCreateIndex(CreateIndexStatement create) {
